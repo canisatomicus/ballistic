@@ -85,7 +85,6 @@ LAUNCH  = 6
 
 TIMV    = 33
 TIMO    = 34
-SKY     = $90
 
 ; ---- RIOT RAM
         SEG.U vars
@@ -118,6 +117,7 @@ ptr0    ds 2
 ptr1    ds 2
 mp0     ds 2
 mp1     ds 2
+skyp    ds 2            ; sky colour table, picked by explosion brightness
         ECHO "RIOT RAM left for stack:", [$100-.]d
 
 heights = shells        ; 20 bytes, GS_GEN only
@@ -315,9 +315,12 @@ HudTwo  lda TeamCol,x
         lda sfx0                        ; explosions light up the sky
         lsr
         lsr
+        and #$0E                        ; 4 levels, 2 bytes apart
         clc
-        adc #SKY
-        sta COLUBK
+        adc #<[SkyT-7]
+        sta skyp
+        lda #>[SkyT-7]
+        sta skyp+1
         jmp ToField
 
 ; ---------------------------------------------------------------- frame bottom
@@ -1664,5 +1667,7 @@ TmBits1 .byte $80,$A0,$C0,$E0
         .byte 0
 ConfT   .byte $00,$AA,$55,$FF
 BarrelS .byte S_R1,S_R2,S_R3,S_L3,S_L2,S_L1
+        ALIGN_FIT 80
+        INCLUDE "gen_sky.inc"
         ECHO "Bank 1 free:", [$FFD0-.]d
         STUBS $2000,ToField1,FieldStart,ToOver1,$FFFF,Reset1,$FFFF,ToBuild1,BuildDL,ToWait1,$FFFF

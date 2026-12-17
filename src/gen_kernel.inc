@@ -1,5 +1,7 @@
 V0_0
 	sta WSYNC
+	lda (skyp),y
+	sta COLUBK
 	lda #0
 	sta GRP0
 	lda PF0L,x
@@ -13,14 +15,10 @@ V0_0
 	lda PF1R,x
 	sta PF1
 	lda PF2R,x
-	nop
-	nop
 	sta PF2
 	dey
 	lda (mp0),y
 	sta ENAM0
-	nop
-	nop
 	nop
 	nop
 	nop
@@ -45,11 +43,9 @@ V0_1
 	sta PF2
 	lda (mp0),y
 	sta ENAM0
-	nop
-	nop
-	nop
-	nop
+	lda (skyp),y
 	bit $80
+	sta COLUBK
 	jmp (ptr1)
 V0_2
 	sta WSYNC
@@ -71,11 +67,9 @@ V0_2
 	dey
 	lda (mp0),y
 	sta ENAM0
-	nop
-	nop
-	nop
-	nop
+	lda (skyp),y
 	bit $80
+	sta COLUBK
 	jmp (ptr1)
 V0_3
 	sta WSYNC
@@ -97,24 +91,23 @@ V0_3
 	dey
 	lda (mp0),y
 	sta ENAM0
-	nop
-	nop
-	nop
-	nop
+	lda (skyp),y
 	bit $80
+	sta COLUBK
 	jmp (ptr1)
 V0_4
 	sta WSYNC
+	lda (skyp),y
+	sta.w COLUBK
 	lda #0
 	sta GRP0
 	lda PF0L,x
 	sta PF0
 	lda PF1L,x
 	sta PF1
+	sta RESP0
 	lda PF2L,x
 	sta PF2
-	bit $80
-	sta RESP0
 	lda PF0R,x
 	sta PF0
 	lda PF1R,x
@@ -124,13 +117,12 @@ V0_4
 	dey
 	lda (mp0),y
 	sta ENAM0
-	nop
-	nop
-	nop
 	nop
 	jmp (ptr1)
 V0_5
 	sta WSYNC
+	lda (skyp),y
+	sta COLUBK
 	lda #0
 	sta GRP0
 	lda PF0L,x
@@ -138,25 +130,23 @@ V0_5
 	lda PF1L,x
 	sta PF1
 	lda PF2L,x
-	sta PF2
-	dey
-	bit $80
 	sta RESP0
+	sta PF2
 	lda PF0R,x
 	sta PF0
 	lda PF1R,x
 	sta PF1
 	lda PF2R,x
 	sta PF2
+	dey
 	lda (mp0),y
 	sta ENAM0
-	nop
-	nop
-	nop
-	nop
+	bit $80
 	jmp (ptr1)
 V0_6
 	sta WSYNC
+	lda (skyp),y
+	sta COLUBK
 	lda #0
 	sta GRP0
 	lda PF0L,x
@@ -165,10 +155,8 @@ V0_6
 	sta PF1
 	lda PF2L,x
 	sta PF2
-	lda PF0R,x
-	nop
-	nop
 	sta RESP0
+	lda PF0R,x
 	sta PF0
 	lda PF1R,x
 	sta PF1
@@ -177,12 +165,12 @@ V0_6
 	dey
 	lda (mp0),y
 	sta ENAM0
-	nop
-	nop
 	bit $80
 	jmp (ptr1)
 V0_7
 	sta WSYNC
+	lda (skyp),y
+	sta COLUBK
 	lda #0
 	sta GRP0
 	lda PF0L,x
@@ -191,24 +179,22 @@ V0_7
 	sta PF1
 	lda PF2L,x
 	sta PF2
+	bit $80
+	sta RESP0
 	lda PF0R,x
 	sta PF0
 	lda PF1R,x
-	sta RESP0
 	sta PF1
 	lda PF2R,x
 	sta PF2
 	dey
 	lda (mp0),y
 	sta ENAM0
-	nop
-	nop
-	nop
-	nop
-	bit $80
 	jmp (ptr1)
 V0_8
 	sta WSYNC
+	lda (skyp),y
+	sta.w COLUBK
 	lda #0
 	sta GRP0
 	lda PF0L,x
@@ -218,10 +204,9 @@ V0_8
 	lda PF2L,x
 	sta PF2
 	lda PF0R,x
+	sta RESP0
 	sta PF0
 	lda PF1R,x
-	nop
-	sta RESP0
 	sta PF1
 	lda PF2R,x
 	sta PF2
@@ -229,12 +214,11 @@ V0_8
 	lda (mp0),y
 	sta ENAM0
 	nop
-	nop
-	nop
-	bit $80
 	jmp (ptr1)
 V0_9
 	sta WSYNC
+	lda (skyp),y
+	sta.w COLUBK
 	lda #0
 	sta GRP0
 	lda PF0L,x
@@ -245,22 +229,20 @@ V0_9
 	sta PF2
 	lda PF0R,x
 	sta PF0
+	sta RESP0
 	lda PF1R,x
 	sta PF1
-	dey
-	sta RESP0
 	lda PF2R,x
 	sta PF2
+	dey
 	lda (mp0),y
 	sta ENAM0
 	nop
-	nop
-	nop
-	nop
-	bit $80
 	jmp (ptr1)
 V0_10
 	sta WSYNC
+	lda (skyp),y
+	sta COLUBK
 	lda #0
 	sta GRP0
 	lda PF0L,x
@@ -272,21 +254,19 @@ V0_10
 	lda PF0R,x
 	sta PF0
 	lda PF1R,x
-	sta PF1
-	dey
-	bit $80
 	sta RESP0
+	sta PF1
 	lda PF2R,x
 	sta PF2
+	dey
 	lda (mp0),y
 	sta ENAM0
-	nop
-	nop
-	nop
-	nop
+	bit $80
 	jmp (ptr1)
 V0_11
 	sta WSYNC
+	lda (skyp),y
+	sta COLUBK
 	lda #0
 	sta GRP0
 	lda PF0L,x
@@ -297,22 +277,20 @@ V0_11
 	sta PF2
 	lda PF0R,x
 	sta PF0
+	dey
 	lda PF1R,x
+	sta RESP0
 	sta PF1
 	lda PF2R,x
-	bit $80
-	sta RESP0
 	sta PF2
-	dey
 	lda (mp0),y
 	sta ENAM0
-	nop
-	nop
-	nop
-	nop
+	bit $80
 	jmp (ptr1)
 V0_12
 	sta WSYNC
+	lda (skyp),y
+	sta COLUBK
 	lda #0
 	sta GRP0
 	lda PF0L,x
@@ -325,20 +303,18 @@ V0_12
 	sta PF0
 	lda PF1R,x
 	sta PF1
-	lda PF2R,x
-	nop
-	nop
-	nop
-	sta RESP0
-	sta PF2
 	dey
+	sta RESP0
+	lda PF2R,x
+	sta PF2
 	lda (mp0),y
 	sta ENAM0
-	nop
 	bit $80
 	jmp (ptr1)
 V0_13
 	sta WSYNC
+	lda (skyp),y
+	sta COLUBK
 	lda #0
 	sta GRP0
 	lda PF0L,x
@@ -351,20 +327,18 @@ V0_13
 	sta PF0
 	lda PF1R,x
 	sta PF1
-	lda PF2R,x
-	nop
-	nop
-	sta PF2
 	dey
+	bit $80
 	sta RESP0
+	lda PF2R,x
+	sta PF2
 	lda (mp0),y
 	sta ENAM0
-	nop
-	nop
-	bit $80
 	jmp (ptr1)
 V0_14
 	sta WSYNC
+	lda (skyp),y
+	sta COLUBK
 	lda #0
 	sta GRP0
 	lda PF0L,x
@@ -378,19 +352,17 @@ V0_14
 	lda PF1R,x
 	sta PF1
 	lda PF2R,x
-	nop
-	nop
 	sta PF2
-	dey
-	nop
 	sta RESP0
+	dey
 	lda (mp0),y
 	sta ENAM0
-	nop
 	bit $80
 	jmp (ptr1)
 V0_15
 	sta WSYNC
+	lda (skyp),y
+	sta COLUBK
 	lda #0
 	sta GRP0
 	lda PF0L,x
@@ -404,19 +376,17 @@ V0_15
 	lda PF1R,x
 	sta PF1
 	lda PF2R,x
-	nop
-	nop
 	sta PF2
+	bit $80
+	sta RESP0
 	dey
 	lda (mp0),y
-	sta RESP0
 	sta ENAM0
-	nop
-	nop
-	bit $80
 	jmp (ptr1)
 V0_16
 	sta WSYNC
+	lda (skyp),y
+	sta COLUBK
 	lda #0
 	sta GRP0
 	lda PF0L,x
@@ -430,19 +400,17 @@ V0_16
 	lda PF1R,x
 	sta PF1
 	lda PF2R,x
-	nop
-	nop
 	sta PF2
 	dey
+	bit $80
+	sta RESP0
 	lda (mp0),y
 	sta ENAM0
-	sta RESP0
-	nop
-	nop
-	bit $80
 	jmp (ptr1)
 V0_17
 	sta WSYNC
+	lda (skyp),y
+	sta.w COLUBK
 	lda #0
 	sta GRP0
 	lda PF0L,x
@@ -456,19 +424,17 @@ V0_17
 	lda PF1R,x
 	sta PF1
 	lda PF2R,x
-	nop
-	nop
 	sta PF2
 	dey
 	lda (mp0),y
+	sta RESP0
 	sta ENAM0
 	nop
-	sta RESP0
-	nop
-	bit $80
 	jmp (ptr1)
 V0_18
 	sta WSYNC
+	lda (skyp),y
+	sta.w COLUBK
 	lda #0
 	sta GRP0
 	lda PF0L,x
@@ -482,14 +448,10 @@ V0_18
 	lda PF1R,x
 	sta PF1
 	lda PF2R,x
-	nop
-	nop
 	sta PF2
 	dey
 	lda (mp0),y
 	sta ENAM0
-	nop
-	bit $80
 	sta RESP0
 	nop
 	jmp (ptr1)

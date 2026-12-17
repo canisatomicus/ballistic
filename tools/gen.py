@@ -12,47 +12,63 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src')
 PF = [('PF0L', 'PF0', 0, 22), ('PF1L', 'PF1', 0, 28), ('PF2L', 'PF2', 1, 38),
       ('PF0R', 'PF0', 29, 49), ('PF1R', 'PF1', 39, 54), ('PF2R', 'PF2', 50, 65)]
 
-def schedule(sprite, resp, end, exact):
+def schedule(sprite, resp, end, exact, sky=None, skywin=(0, 22)):
+    """Depth-first search for an instruction order meeting every window.
+    Each queue keeps its own order; a load..store pair is never split by
+    another user of A."""
     miss = [('lda (mp%d),y' % sprite, 5, None), ('sta ENAM%d' % sprite, 3, None)]
     dey = [('dey', 2, None)]
-    extra = dey + miss if sprite == 0 else miss + dey
-    main = [('lda #0', 2, None), ('sta GRP%d' % sprite, 3, (0, 22))]
+    pf = []
     for src, reg, lo, hi in PF:
-        main += [('lda %s,x' % src, 4, None), ('sta %s' % reg, 3, (lo, hi))]
-    seen = set()
-    sys.setrecursionlimit(10000)
-    def go(t, i, j, done):
-        # i: next main op, j: next extra op, done: RESP strobed
-        if i == len(main) and j == len(extra) and done:
-            if t == end or (not exact and t <= end): return []
-            if t > end: return None
-        if t > end or (not done and t + 3 > resp): return None
-        key = (t, i, j, done)
+        pf += [('lda %s,x' % src, 4, None), ('sta %s' % reg, 3, (lo, hi))]
+    queues = [[(op, c, skywin if op.startswith('sta') else None) for op, c in sky or []],
+              [('lda #0', 2, None), ('sta GRP%d' % sprite, 3, (0, 22))],
+              pf, dey + miss if sprite == 0 else miss + dey]
+    sizes = tuple(map(len, queues)); seen = set()
+    def go(t, pos, busy, done):
+        # busy: queue whose value is in A; done: RESP strobed
+        if pos == sizes and done and (t == end or (not exact and t <= end)): return []
+        if t >= end or (not done and t + 3 > resp): return None
+        key = (t, pos, busy, done)
         if key in seen: return None
         seen.add(key)
         opts = []
-        if not done and t + 3 == resp: opts.append(('R', 'sta RESP%d' % sprite, 3))
-        in_main = i % 2 == 1                      # A holds a main value
-        in_extra = j < len(extra) and extra[j][0].startswith('sta')
-        if i < len(main) and not in_extra:
-            op, c, w = main[i]
-            if w is None or w[0] <= t + c <= w[1]: opts.append(('M', op, c))
-        if j < len(extra) and not in_main: opts.append(('E', extra[j][0], extra[j][1]))
-        opts += [('P', 'nop', 2), ('P', 'bit $80', 3)]
-        for k, op, c in opts:
-            r = go(t + c, i + (k == 'M'), j + (k == 'E'), done or k == 'R')
+        if not done and t + 3 == resp: opts.append(('sta RESP%d' % sprite, 3, pos, busy, True))
+        for q, ops in enumerate(queues):
+            if pos[q] == sizes[q] or busy not in (None, q): continue
+            op, c, w = ops[pos[q]]
+            if w and not w[0] <= t + c <= w[1]: continue
+            b = None if op.startswith('sta') or op == 'dey' else q
+            opts.append((op, c, pos[:q] + (pos[q]+1,) + pos[q+1:], b, done))
+        opts += [('nop', 2, pos, busy, done), ('bit $80', 3, pos, busy, done)]
+        for op, c, p2, b2, d2 in opts:
+            r = go(t + c, p2, b2, d2)
             if r is not None: return [op] + r
         return None
-    return go(0, 0, 0, resp is None)
+    return go(0, (0, 0, 0, 0), None, resp is None)
+
+# Line 0 of each band also sets the sky colour, inside horizontal blanking.
+SKY_OPS = [[('lda (skyp),y', 5), (st, c)] for st, c in (('sta COLUBK', 3), ('sta.w COLUBK', 4))]
+
+def best(s, p):
+    """Sky change in horizontal blanking if possible, else as late as possible on
+    the line (the band edge then sits one scanline lower); prefer exact columns."""
+    for win in [(0, 22)] + [(k, 71) for k in range(71, 40, -1)]:
+        for tol in (1, 2):
+            for c in [None] if p == 0 else range(23, 72):
+                if c and abs(3*c - 63 - 8*p) > tol: continue
+                for sky in SKY_OPS if s == 0 else [None]:
+                    code = schedule(s, c, 71 if s == 0 else 70, s == 0, sky, win)
+                    if code:
+                        if win[0] or tol > 1: print('  line %d position %d: column off by <=%d, sky at %s' % (s, p, tol, win))
+                        return code
+    raise AssertionError((s, p))
 
 def kernel():
     o = []
     for s in (0, 1):
         for p in range(0, 19):
-            if p == 0: c = None
-            else: c = next(c for c in range(23, 72) if abs(3*c - 63 - 8*p) <= 1)
-            code = schedule(s, c, 71 if s == 0 else 70, s == 0)
-            assert code, (s, p)
+            code = best(s, p)
             o.append('V%d_%d' % (s, p))
             if s == 0: o.append('\tsta WSYNC')
             o += ['\t' + x for x in code]
@@ -148,5 +164,13 @@ def tables():
     o += ['AI_A0 = %d' % AI_ANGLES[0], 'AI_A1 = %d' % AI_ANGLES[1], 'GRAV = %d' % GRAV]
     open(OUT + '/gen_tables.inc', 'w').write('\n'.join(o) + '\n')
 
+def sky():
+    # bands bottom to top; 4 flash levels, each stored twice (y before/after dey)
+    ramp = [0x76, 0x76, 0x76, 0x74, 0x74, 0x84, 0x84, 0x82, 0x80, 0x80]
+    t = []
+    for c in ramp:
+        for l in range(4): t += [(c & 0xF0) | min(14, (c & 15) + 2*l)] * 2
+    open(OUT + '/gen_sky.inc', 'w').write('\n'.join(emit('SkyT', t)) + '\n')
+
 if __name__ == '__main__':
-    kernel(); tables()
+    kernel(); tables(); sky()

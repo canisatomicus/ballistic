@@ -20,7 +20,7 @@ def start(mode=0, warm=10, fire=False):
 guns = lambda e: [e.v('slots', k) for k in range(18)]
 team = lambda e, t: [k+1 for k, g in enumerate(guns(e)) if g & 0x80 and (g >> 5) & 3 == t]
 def timing(e): assert set(e.lines) <= {262}, Counter(e.lines); assert not e.i('late_n').value
-def top(e): return e.i('vis_last').value + 1 - 161      # first battlefield line (one blank line follows)
+def top(e): return e.i('vis_last').value + 1 - 160      # first battlefield line
 
 def t_setup():
     for m in range(6):
@@ -39,7 +39,7 @@ def t_picture():
     for row in range(1, 20):
         for col in range(40):
             px = e.fb[(base + (19-row)*8 + 5)*160 + col*4 + 1]
-            assert (px >> 4 != 9) == e.solid(col, row), (col, row, hex(px))
+            assert (px >> 4 not in (7, 8, 9)) == e.solid(col, row), (col, row, hex(px))
     for t in (0, 1):
         for p in range(1, 19):
             for r in (14, 15):
@@ -47,6 +47,28 @@ def t_picture():
                 e.poke('slots', 0x80 | t << 5 | r, p-1); e.poke('cur', p, t); e.poke('fall', (p+8) % 18); e.frame(2)
                 c = (0x1C, 0x46)[t]; xs = [x for x in range(160) if e.fb[(base + (19-r)*8 + 6 + t)*160 + x] == c]
                 assert xs and len(xs) <= 8 and abs(xs[0] - 8*p) <= 2 and xs[-1] <= 8*p+9, (t, p, r, xs)
+
+def t_sky():
+    """Ten sky bands, clean edges whatever column the top gun is in, flash on blasts."""
+    e = start(); base = top(e)
+    for k in range(120): e.sc[k] = 0                        # no terrain
+    for k in range(18): e.poke('slots', 0, k)
+    e.frame(60)
+    want = [0x80, 0x80, 0x82, 0x84, 0x84, 0x74, 0x74, 0x76, 0x76, 0x76]; worst = 0
+    for p in range(0, 19):
+        for k in range(18): e.poke('slots', 0, k)
+        if p:
+            for b in range(5): e.poke('slots', 0x80 | 2*b+2, (p-1+b*4) % 18)
+        e.poke('sfx0', 0); e.frame(2); sky = set(want)
+        for b in range(10):
+            for ln in range(16):
+                row = [c for c in e.fb[(base+b*16+ln)*160:(base+b*16+ln+1)*160] if c >> 4 in (7, 8, 9)]
+                bad = sum(c != want[b] for c in row)
+                if ln: assert not bad, (p, b, ln, bad)
+                elif bad: worst = max(worst, min(bad, len(row)-bad)); assert set(row) <= {want[b], want[b-1] if b else 0}
+    print('   widest band-edge notch: %d px, first line only' % worst); assert worst <= 16
+    e.poke('sfx0', 31); e.frame(); assert e.fb[(base+5)*160+80] == 0x86
+    timing(e)
 
 def t_paddle():
     for p in range(4):
@@ -124,7 +146,7 @@ def t_games():
             e.frame(80); e.fire(0, 1); e.frame(3); assert e.sc[125] == 1, 'fire restarts'
         print('   game %d: %d-%d s, winners %s' % (m+1, min(ends), max(ends), dict(wins)))
     print('   spare cycles: vblank %d, overscan %d; lowest SP $%02X' % (lo_v, lo_o, sp))
-    assert lo_v > 0 and lo_o > 0 and sp > Emu().sym['mp1'] + 1
+    assert lo_v > 0 and lo_o > 0 and sp >= Emu().sym['skyp'] + 1
 
 SEEDS = int(sys.argv[1]) if len(sys.argv) > 1 else 8
 bad = 0
