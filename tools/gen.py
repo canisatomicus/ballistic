@@ -9,8 +9,10 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src')
 # its own window. To reposition a sprite on such a line the RESPx strobe has to
 # be threaded between them, so there is one pre-scheduled line per position.
 # Windows are (earliest, latest) cycle on which the store may complete.
-PF = [('PF0L', 'PF0', 0, 22), ('PF1L', 'PF1', 0, 28), ('PF2L', 'PF2', 1, 38),
-      ('PF0R', 'PF0', 29, 49), ('PF1R', 'PF1', 39, 54), ('PF2R', 'PF2', 50, 65)]
+# A write shows 2 colour clocks late, so 3*latest + 2 must not pass the clock at
+# which the register's first column starts (else that column shows stale bits).
+PF = [('PF0L', 'PF0', 0, 22), ('PF1L', 'PF1', 0, 27), ('PF2L', 'PF2', 1, 38),
+      ('PF0R', 'PF0', 29, 48), ('PF1R', 'PF1', 39, 54), ('PF2R', 'PF2', 50, 64)]
 
 def schedule(sprite, resp, end, exact, sky=None, skywin=(0, 22)):
     """Depth-first search for an instruction order meeting every window.
@@ -50,17 +52,23 @@ def schedule(sprite, resp, end, exact, sky=None, skywin=(0, 22)):
 # Line 0 of each band also sets the sky colour, inside horizontal blanking.
 SKY_OPS = [[('lda (skyp),y', 5), (st, c)] for st, c in (('sta COLUBK', 3), ('sta.w COLUBK', 4))]
 
+# Line 1 sets the colour of the gun that sprite 0 shows in this band.
+COL_OPS = [('lda clist,x', 4), ('sta COLUP0', 3)]
+
 def best(s, p):
-    """Sky change in horizontal blanking if possible, else as late as possible on
-    the line (the band edge then sits one scanline lower); prefer exact columns."""
-    for win in [(0, 22)] + [(k, 71) for k in range(71, 40, -1)]:
-        for tol in (1, 2):
+    """Prefer accurate columns, then a clean sky edge: the colour changes in horizontal
+    blanking if possible, else where it leaves the narrowest notch at either side of
+    the band's first line (at the right side the edge sits one scanline lower)."""
+    notch = lambda k: min(3*k - 68, 228 - 3*k)
+    wins = [(0, 22)] + [(k, k) for k in sorted(range(23, 72), key=notch) if notch(k) <= 16]
+    for tol in (1, 2):
+        for win in wins if s == 0 else [None]:
             for c in [None] if p == 0 else range(23, 72):
                 if c and abs(3*c - 63 - 8*p) > tol: continue
-                for sky in SKY_OPS if s == 0 else [None]:
-                    code = schedule(s, c, 71 if s == 0 else 70, s == 0, sky, win)
+                for sky in SKY_OPS if s == 0 else [COL_OPS]:
+                    code = schedule(s, c, 71 if s == 0 else 70, s == 0, sky, win or (0, 70))
                     if code:
-                        if win[0] or tol > 1: print('  line %d position %d: column off by <=%d, sky at %s' % (s, p, tol, win))
+                        if tol > 1 or win and win[0]: print('  line %d position %d: column off by <=%d, sky at %s' % (s, p, tol, win))
                         return code
     raise AssertionError((s, p))
 
@@ -73,13 +81,20 @@ def kernel():
             if s == 0: o.append('\tsta WSYNC')
             o += ['\t' + x for x in code]
             o.append('\tjmp (ptr1)' if s == 0 else '\tjmp Line2')
-    o.append('\tALIGN_FIT 80')
-    for s in (0, 1):
-        names = ['V%d_%d' % (s, p) for p in range(19)] + ['FieldDone']
-        for half, ch in (('Lo', '<'), ('Hi', '>')):
-            o.append('V%d%s' % (s, half))
-            o += ['\t.byte %s%s' % (ch, n) for n in names]
     open(OUT + '/gen_kernel.inc', 'w').write('\n'.join(o) + '\n')
+
+def display_list():
+    """Bank 2: pointer tables and per-gun lookup tables."""
+    o = []
+    for s in (0, 1):
+        for half, ch in (('Lo', '<'), ('Hi', '>')):
+            o.append('V%d%s' % (s, half)); o += ['\t.byte %sV%d_%d' % (ch, s, p) for p in range(19)]
+    open(OUT + '/gen_vtab.inc', 'w').write('\n'.join(o) + '\n')
+    # tables indexed by a gun's slot byte, $80 | team << 5 | row
+    cols = [0x1C, 0x46, 0xAC, 0x0E]
+    t = [(k >> 5, k & 31) for k in range(128)]
+    o = emit('GunG', [84 - 4*r for _, r in t]) + emit('GunC', [cols[q] for q, _ in t]) + emit('GunT', [q for q, _ in t])
+    open(OUT + '/gen_guntab.inc', 'w').write('\n'.join(o) + '\n')
 
 # --------------------------------------------------------------------- tables
 SY, SX = 205, 238        # sin/cos scale; x is squeezed for the 2600's wide pixels
@@ -160,7 +175,9 @@ def tables():
             i = {0: 0, 20: 1, 40: 2}[base[c]]; b[i] |= mask[c]
         for i in range(3): bars[i].append(b[i])
     for i in range(3): o += emit('Bar%d' % i, bars[i])
-    for i, a in enumerate(AI_ANGLES): o += emit('AiForce%d' % i, ai(a))
+    t = []
+    for i, a in enumerate(AI_ANGLES): t += emit('AiForce%d' % i, ai(a))
+    open(OUT + '/gen_ai.inc', 'w').write('\n'.join(t) + '\n')
     o += ['AI_A0 = %d' % AI_ANGLES[0], 'AI_A1 = %d' % AI_ANGLES[1], 'GRAV = %d' % GRAV]
     open(OUT + '/gen_tables.inc', 'w').write('\n'.join(o) + '\n')
 
@@ -173,4 +190,4 @@ def sky():
     open(OUT + '/gen_sky.inc', 'w').write('\n'.join(emit('SkyT', t)) + '\n')
 
 if __name__ == '__main__':
-    kernel(); tables(); sky()
+    kernel(); tables(); sky(); display_list()

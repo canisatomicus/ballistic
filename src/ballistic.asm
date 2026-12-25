@@ -1,12 +1,13 @@
 ; ============================================================================
 ;  BALLISTIC - simultaneous artillery for the Atari 2600 (NTSC, paddles)
-;  8K F8 bankswitching + 128 bytes Superchip RAM (F8SC)
+;  12K "CBS RAM Plus" cartridge: FA bankswitching + 256 bytes of RAM
 ;
-;  Bank 0: game logic, vertical blank, score/indicator area
+;  Bank 0: game logic, indicator area
 ;  Bank 1: battlefield kernel (see tools/gen.py for the generated lines)
+;  Bank 2: vertical blank, display list
 ;
 ;  Vertical positions count UP from the bottom: y 0..79 in two-scanline units,
-;  row = y/4 (0..19). The terrain is a 40x20 bitmap kept in Superchip RAM.
+;  row = y/4 (0..19). The terrain is a 40x20 bitmap kept in cartridge RAM.
 ; ============================================================================
         processor 6502
 
@@ -48,9 +49,9 @@ SWCHB   = $282
 INTIM   = $284
 TIM64T  = $296
 
-; ---- Superchip RAM: write port $F000, read port $F080
+; ---- cartridge RAM: write port $F000, read port $F100
 SCW     = $F000
-SCR     = $F080
+SCR     = $F100
 PF0L    = SCR+0
 PF1L    = SCR+20
 PF2L    = SCR+40
@@ -67,6 +68,21 @@ holdW   = SCW+126
 holdR   = SCR+126
 swpW    = SCW+127
 swpR    = SCR+127
+; per band, odd index: sprite 0, even: sprite 1. plo/phi[-1] ends the field
+ploW    = SCW+132       ; 20: address of the line that positions the sprite
+plo     = SCR+132
+phiW    = SCW+154       ; 20
+phi     = SCR+154
+clistW  = SCW+176       ; 20: sprite colour
+clist   = SCR+176
+eposW   = SCW+196       ; 20: position of the gun shown, 0 = none
+epos    = SCR+196
+foundW  = SCW+216       ; 18: guns found while refreshing a band
+found   = SCR+216
+bshpW   = SCW+234       ; 4: barrel shape of each player's active gun
+bshp    = SCR+234
+rotW    = SCW+238       ; 10: whose turn it is in a crowded band
+rot     = SCR+238
 
 ; ---- game states
 GS_SELECT = 0
@@ -83,7 +99,9 @@ BOOM    = 4
 WAITREL = 5             ; wait for the button to be let go / CPU is thinking
 LAUNCH  = 6
 
-TIMV    = 33
+TIMV    = 41
+TIMP    = 14            ; timer value at which object positioning starts
+TIMR    = 13            ; overscan time needed to refresh one more band
 TIMO    = 34
 
 ; ---- RIOT RAM
@@ -91,10 +109,15 @@ TIMO    = 34
         ORG $80
 slots   ds 18           ; guns by position 1..18: alive(7) team(6-5) row(4-0)
 slotz   = slots-1
-st      ds 4            ; player state. Must sit just before exitb/plist: the
-exitb   ds 1            ; kernel reads plist-2 and plist-1 (=19 ends the field)
-plist   ds 20           ; per band: sprite position (odd: P0, even: P1)
-glist   ds 20           ; per band: sprite shape pointer
+st      ds 4            ; player state
+glist   ds 20           ; per band: sprite shape pointer, 0 = no gun (odd index:
+                        ; sprite 0, even: sprite 1)
+objx    ds 4            ; horizontal positions of P0, P1, M0, M1
+apos    ds 4            ; active guns already placed in the display list
+teamA   ds 1            ; first of the two teams whose dots/shells are shown
+rr      ds 1            ; next band to refresh, counting down
+crA     ds 1            ; up to two crowded bands, refreshed more often
+crB     ds 1
 shells
 xl      ds 4            ; shells (8.8 fixed point); reused as scratch while
 xh      ds 4            ; aiming (CPU: xl=target angle, xh=target force),
@@ -122,6 +145,7 @@ skyp    ds 2            ; sky colour table, picked by explosion brightness
 
 heights = shells        ; 20 bytes, GS_GEN only
 gtry    = shells+20
+gcnt    = shells+21     ; 9 bytes: gun sites per band
 t0      = gp0
 t1      = gp0+1
 t2      = gp1
@@ -143,7 +167,7 @@ hum     = mp0           ; number of humans (overscan only)
         SEG code
         ORG $1000
         RORG $F000
-        ds 256,$FF      ; hidden by Superchip RAM
+        ds 512,$FF      ; hidden by cartridge RAM
 
 Start   sei
         cld
@@ -160,6 +184,29 @@ Clr     sta $00,x
 ClrA    sta angleW,x
         dex
         bpl ClrA
+        ldx #19                         ; every list entry must be a valid line
+InitL   lda #<V0_0
+        sta ploW,x
+        lda #>V0_0
+        sta phiW,x
+        dex
+        lda #<V1_0
+        sta ploW,x
+        lda #>V1_0
+        sta phiW,x
+        dex
+        bpl InitL
+        ldy #9
+        lda #0
+InitR   sta rotW,y
+        dey
+        bpl InitR
+        stx crA                         ; $FF: none
+        stx crB
+        lda #<FieldDone
+        sta ploW-1
+        lda #>FieldDone
+        sta phiW-1
         lda #$FF
         sta swpW
         sta rng
@@ -183,25 +230,10 @@ MainLoop
         jmp ToBuild
 WaitVB  lda INTIM
         bne WaitVB
-; Release the paddle capacitors at one of four phases. The kernel polls each
-; paddle every 8 lines; summing four staggered frames gives 2-line resolution.
-        lda frame
-        and #3
-        asl
-        sta t0
-        ldy #7
-Dith    sta WSYNC
-        dey
-        cpy t0
-        bne DithN
-        lda #2
-        sta VBLANK
-DithN   tya
-        bne Dith
-        
 ; ---------------------------------------------------------------- indicators
 ; Four 8-line rows: angle in degrees on the left, force bar on the right.
 hrow    = ptr1+1
+        ldy #0
         sty COLUBK
         dey
         sty hrow
@@ -469,7 +501,10 @@ SndF    lda vyl,x
         lda #4
         sta AUDC1
         sta AUDV1
-SndX
+SndX    lda INTIM
+        cmp #TIMR
+        bcc WaitOS
+        jmp ToMore
 WaitOS  lda INTIM
         bne WaitOS
         jmp MainLoop
@@ -560,8 +595,9 @@ Us3     sta SCW+80,x
 UpdateGen
         lda holdR
         cmp #40
-        bcs GenUnits
-        lsr
+        bcc GenCols
+        jmp GenUnits
+GenCols        lsr
         tax                             ; x = column pair
         bcs GenDraw
         cpx #0
@@ -570,21 +606,7 @@ UpdateGen
         and #7
         adc #3
         bne GenSet
-GenWalk jsr Random                      ; random walk, reflected at the limits
-        lsr
-        lsr
-        and #7
-        tay
-        lda heights-1,x
-        clc
-        adc Steps,y
-        cmp #2
-        bcc GenRefl
-        cmp #15
-        bcc GenSet
-GenRefl lda heights-1,x
-        sec
-        sbc Steps,y
+GenWalk jmp GenWide
 GenSet  sta heights,x
 GenDraw lda heights,x
         sta t1
@@ -596,6 +618,52 @@ GenNext ldx holdR
         stx holdW
         rts
 
+; At most two gun sites per band, so that the two sprites can show
+; all guns in every frame. Walk if possible, else jump to any band with room.
+GenWide cpx #1
+        bne GwGo
+        ldy #8
+        lda #0
+GwClr   sta gcnt,y
+        dey
+        bpl GwClr
+GwGo    lda #6
+        sta t7
+GwTry   jsr Random
+        ldy gtry
+        cpy #4
+        bcs GwJump
+        lsr
+        lsr
+        and #7
+        tay
+        lda heights-1,x
+        clc
+        adc Steps,y
+        jmp GwChk
+GwJump  and #31
+GwChk   beq GwFail
+        cmp #18
+        bcs GwFail
+        sta t1
+        cpx #19                         ; no gun on the last column pair
+        bcs GwOk
+        lsr
+        tay
+        lda gcnt,y
+        cmp #2
+        bcs GwFail
+        adc #1
+        sta gcnt,y
+GwOk    lda #0
+        sta gtry
+        lda t1
+        jmp GenSet
+GwFail  dec t7
+        bne GwTry
+        inc gtry
+        rts
+
 GenUnits
         cmp #56
         bcs GenSmooth
@@ -603,7 +671,7 @@ GenUnits
         tax
         ldy modeR
         cmp Teams,y
-        bcs GenNext
+        bcs GnJ
         lda TeamBits,x
         sta t0
         lda #3
@@ -618,26 +686,30 @@ GuTry   jsr Random
         bne GuFail
         lda heights,x
         sta t1
-        lda gtry                        ; prefer a band of its own per gun, so
-        cmp #12                         ; one sprite can show them flicker-free
+        lda gtry                        ; at most two guns per band: there are
+        cmp #12                         ; two sprites to show them
         bcs GuOk
+        lda #0
+        sta t2
         ldy #18
 GuChk   lda slotz,y
-        sec
-        sbc t0
-        cmp #32
-        bcs GuC2
+        bpl GuC2
         eor t1
         and #$1E
-        beq GuFail
+        bne GuC2
+        inc t2
 GuC2    dey
         bne GuChk
+        lda t2
+        cmp #2
+        bcs GuFail
 GuOk    lda t1
         ora t0
         sta slotz,x
         lda #0
         sta gtry
-        beq GenNext
+        beq GnJ
+GnJ     jmp GenNext
 GuFail  dec t7
         bne GuTry
         inc gtry
@@ -649,7 +721,7 @@ GenSmooth
         sbc #54                         ; C clear: 56 -> 1
         tax
         lda slotz,x
-        bne GenNext
+        bne GnJ
         lda heights,x
         clc
         adc heights+1,x
@@ -747,8 +819,7 @@ StWait  jsr CheckCur
 StWaitX jmp PlNext
 WaitCpu jsr MySlice
         bne StWaitX
-        jsr AiPick
-        jmp PlNext
+        jmp ToAi
 
 ; ---- aiming
 StAim   jsr CheckCur
@@ -1080,6 +1151,13 @@ BlNext  ldx t3
 ; remove every gun, friend or foe, touched by the blast disc
 Kill    stx t7
         jsr Centre
+        lsr                             ; refresh the bands around it first
+        clc
+        adc #2
+        cmp #11
+        bcc KiR
+        lda #10
+KiR     sta rr
         ldx #18
 KiL     lda slotz,x
         bpl KiN
@@ -1131,105 +1209,17 @@ Fa1     stx fall
         clc
         adc t0
         tay
-        lda SCR-1,y
+        dey                             ; (SCR-1,y would cross a page, and the dummy
+        lda SCR,y                       ; read would hit the RAM's write port)
         and t1
         bne FaX
         dec slots,x
-FaX     rts
-
-; ============================================================ CPU gunner
-; Random enemy gun, one of two steep trajectories, small random force error.
-AiPick  jsr Random
-        and #15
-        tay
-        lda TeamBits,x
-        sta t0
-        lda #18
-        sta t1
-AiL     iny
-        cpy #19
-        bcc Ai1
-        ldy #1
-Ai1     lda slotz,y
-        bpl Ai2
-        and #$E0
-        cmp t0
-        bne AiF
-Ai2     dec t1
-        bne AiL
-        rts
-AiF     lda slotz,y                     ; row difference -> table line
-        and #$1F
-        sta t2
-        sty t3
-        ldy cur,x
-        lda slotz,y
-        and #$1F
-        eor #$FF
-        sec
-        adc t2
-        clc
-        adc #14
+        lda t0                          ; refresh its band, then the one below
         lsr
-        sta t2
-        asl
-        asl
-        asl
-        asl
-        adc t2                          ; x17
-        sta t2
-        lda t3                          ; distance in gun positions
-        sec
-        sbc cur,x
-        sta t3                          ; sign = direction
-        bcs Ai3
-        eor #$FF
-        adc #1
-Ai3     clc
-        adc t2
         tay
-        dey
-        jsr Random
-        sta t4
-        bmi AiB
-        lda AiForce0,y
-        sta t5
-        lda #AI_A0
-        bne AiC
-AiB     lda AiForce1,y
-        sta t5
-        lda #AI_A1
-AiC     bit t3
-        bpl AiD
-        sta t6                          ; shoot left: 180 degrees - angle
-        lda #90
-        sec
-        sbc t6
-AiD     sta xl,x
-        lda t4
-        bit SWCHB                       ; left difficulty: A = sharp, B = sloppy
-        bvs AiSharp
-        and #15
-        clc
-        adc t5
-        sec
-        sbc #7                          ; error -7..+8
-        bcs AiClip
-        lda #0
-        beq AiClip
-AiSharp and #3
-        clc
-        adc t5
-        sec
-        sbc #1                          ; error -1..+2
-AiClip
-        cmp #63
-        bcc AiE
-        lda #62
-AiE     sta xh,x
-        lda #AIM
-        sta st,x
-        rts
+        iny
+        sty rr
+FaX     rts
 
 StDead  = PlNext
 
@@ -1251,26 +1241,44 @@ StLo    .byte <[StDead-1],<[StAim-1],<[StCharge-1],<[StFly-1],<[StBoom-1],<[StWa
 StHi    .byte >[StDead-1],>[StAim-1],>[StCharge-1],>[StFly-1],>[StBoom-1],>[StWait-1],>[StLaunch-1]
 Digits  .byte 2,6,2,2,7, 7,1,7,4,7, 7,1,3,1,7, 5,5,7,1,1, 7,4,7,1,7, 7,4,7,5,7
         INCLUDE "gen_tables.inc"
-        ECHO "Bank 0 free:", [$FFD0-.]d
+        ECHO "Bank 0 free:", [$FFBE-.]d
 
+; Every bank carries the same switching code at the same address.
+ToField = $FFD0
+ToOver  = $FFD6
+Reset   = $FFDC
+ToBuild = $FFE2
+ToWait  = $FFE8
+ToAi    = $FFEE
+ToAiX   = $FFCA
+ToMore  = $FFBE
+ToOS    = $FFC4
         MAC STUBS
-        ORG {1}+$FD0
-        RORG $FFD0
-{2}     sta $FFF9                       ; to bank 1
-        jmp {3}
-{4}     sta $FFF8                       ; to bank 0
-        jmp {5}
-{6}     sta $FFF8
-        jmp {7}
-{8}     sta $FFF9
-        jmp {9}
-{10}    sta $FFF8
-        jmp {11}
+        ORG {1}+$FBE
+        RORG $FFBE
+        sta $FFFA
+        jmp MoreRR
+        sta $FFF8
+        jmp WaitOS
+        sta $FFF8
+        jmp PlNext
+        sta $FFF9
+        jmp FieldStart
+        sta $FFF8
+        jmp Overscan
+        sta $FFF8
+        jmp Start
+        sta $FFFA
+        jmp BuildDL
+        sta $FFF8
+        jmp WaitVB
+        sta $FFFA
+        jmp AiPick
         ORG {1}+$FFA
         RORG $FFFA
-        .word {6},{6},{6}
+        .word Reset,Reset,Reset
         ENDM
-        STUBS $1000,ToField,$FFFF,ToOver,Overscan,Reset,Start,ToBuild,$FFFF,ToWait,WaitVB
+        STUBS $1000
 
 ; ============================================================================
 ;  Bank 1: battlefield kernel. 10 bands of 16 lines (two terrain rows each).
@@ -1280,10 +1288,13 @@ Digits  .byte 2,6,2,2,7, 7,1,7,4,7, 7,1,3,1,7, 5,5,7,1,1, 7,4,7,1,7, 7,4,7,5,7
 ; ============================================================================
         ORG $2000
         RORG $F000
-        ds 256,$FF
+        ds 512,$FF
 
         MAC KLINE                       ; {1} = sprite/missile number; ends at 58
         sta WSYNC
+        KBODY {1}
+        ENDM
+        MAC KBODY
         lda (gp{1}),y
         sta GRP{1}
         lda PF0L,x
@@ -1309,15 +1320,13 @@ Digits  .byte 2,6,2,2,7, 7,1,7,4,7, 7,1,3,1,7, 5,5,7,1,1, 7,4,7,1,7, 7,4,7,5,7
         ENDM
 
 FieldStart
-        ldy plist+19
-        lda V0Lo,y
+        lda plo+19
         sta ptr0
-        lda V0Hi,y
+        lda phi+19
         sta ptr0+1
-        ldy plist+18
-        lda V1Lo,y
+        lda plo+18
         sta ptr1
-        lda V1Hi,y
+        lda phi+18
         sta ptr1+1
         sta WSYNC
         lda glist+19
@@ -1337,8 +1346,8 @@ FieldStart
 Line2   KLINE 0
         lda glist-1,x
         sta gp1
-        lda RowCol,x
-        sta COLUPF
+        lda clist-1,x
+        sta COLUP1
         KLINE 1                         ; 3
         POLL 0
         dey
@@ -1347,30 +1356,26 @@ Line2   KLINE 0
         KLINE 1                         ; 5
         POLL 1
         dey
-        KLINE 0                         ; 6: next band's sprite 0 position
-        ldy plist-2,x
-        lda V0Lo,y
-        sta ptr0
-        ldy Y0,x
-        KLINE 1                         ; 7
+        KLINE 0                         ; 6
         POLL 2
+        KLINE 1                         ; 7
         dey
         dex
-        KLINE 0                         ; 8: lower terrain row
-        ldy plist-1,x
-        lda V0Hi,y
+        lda RowCol,x
+        sta WSYNC                       ; 8: lower terrain row; its colour must
+        sta COLUPF                      ; change in horizontal blanking
+        KBODY 0
+        lda phi-1,x                     ; next band's sprite 0 position
         sta ptr0+1
-        ldy Y3,x
         KLINE 1                         ; 9: next band's sprite 1 position
-        ldy plist-2,x
-        lda V1Lo,y
+        lda plo-2,x
         sta ptr1
-        ldy Y2,x
+        dey
         KLINE 0                         ; 10
-        ldy plist-2,x
-        lda V1Hi,y
+        lda phi-2,x
         sta ptr1+1
-        ldy Y2,x
+        lda plo-1,x
+        sta ptr0
         KLINE 1                         ; 11
         POLL 0
         dey
@@ -1399,43 +1404,24 @@ FieldDone
         sta PF2
         sta ENAM0
         sta ENAM1
-        jmp ToOver1
+        jmp ToOver
 
         INCLUDE "gen_kernel.inc"
 
-        ALIGN_FIT 80
-Y0
-.n      SET 0
-        REPEAT 20
-        .byte .n
-.n      SET .n+4
-        REPEND
-Y2
-.n      SET 2
-        REPEAT 20
-        .byte .n
-.n      SET .n+4
-        REPEND
-Y3
-.n      SET 3
-        REPEAT 20
-        .byte .n
-.n      SET .n+4
-        REPEND
 RowCol  .byte $F2,$F2,$F2,$F4,$F4,$F4,$F6,$F6,$E6,$D4,$D4,$C6,$C6,$C8,$C8,$08,$0A,$0C,$0C,$0E
 
         ALIGN 256
 ShapePg ds 84,0                         ; blank sprite, also padding
-        MAC SHAPE                       ; bottom line first
+        MAC SHAPE                       ; bottom line first; 6 pixels wide, centred
         .byte {1},{2},{3},0,0,0,0,0
         ENDM
-        SHAPE %11111111,%01111110,%00011000
-        SHAPE %11111110,%01111100,%00111111
-        SHAPE %11111110,%01111100,%00011110
-        SHAPE %11111110,%01111100,%00011100
-        SHAPE %01111111,%00111110,%00111000
-        SHAPE %01111111,%00111110,%01111000
-        SHAPE %01111111,%00111110,%11111100
+        SHAPE %01111110,%00111100,%00011000
+        SHAPE %01111110,%00111100,%00011110
+        SHAPE %01111110,%00111100,%00011100
+        SHAPE %01111110,%00111100,%00001100
+        SHAPE %01111110,%00111100,%00110000
+        SHAPE %01111110,%00111100,%00111000
+        SHAPE %01111110,%00111100,%01111000
 S_IDLE  = 84
 S_R1    = 92
 S_R2    = 100
@@ -1444,155 +1430,367 @@ S_L3    = 116
 S_L2    = 124
 S_L1    = 132
         ds 4,0
-        INCLUDE "gen_dotx.inc"
 
         ALIGN 256
 MissT   ds 80,0
         .byte 2
         ds 80,0
-        INCLUDE "gen_doty.inc"
 
-; ================================================= vertical blank: display list
-tA5     = t0            ; alive+team bits shown by player sprites 0 and 1
-tB5     = t1
-actA    = t2            ; active gun position of each, 0 if none
-actB    = t3
-shA     = t4
-shB     = t5
-conf    = t6
-tm      = t7
+        ALIGN_FIT 80
+        INCLUDE "gen_sky.inc"
+        ECHO "Bank 1 free:", [$FFBE-.]d
+        STUBS $2000
 
-BuildDL lda #0
-        ldx #19
-BdClr   sta plist,x
-        sta glist,x
-        dex
-        bpl BdClr
-        lda #19
-        sta exitb
+; ============================================================================
+;  Bank 2: vertical blank. Maintains the display list: in each band (two terrain
+;  rows) the two sprites can show any two guns, each in its team's colour, so
+;  guns only take turns while three or more stand in the same band.
+;  The list persists; every frame refreshes as many bands as time allows.
+; ============================================================================
+        ORG $3000
+        RORG $F000
+        ds 512,$FF
 
-        ldy modeR                       ; 3-4 teams alternate in pairs
+rb      = t2            ; band being refreshed
+key     = t3
+cnt     = t4
+g1      = t5
+g2      = t6
+BuildDL ldx #0                          ; teams 0-1, then 2-3
+        ldy modeR
         lda Teams1,y
         cmp #3
-        lda frame
-        and #3
-        tay
-        ldx #0
         bcc BdTwo
-        lda frame
-        lsr
-        and #3
-        tay
         lda frame
         and #1
         asl
         tax
-BdTwo   lda ConfT,y
-        sta conf
-        stx tm
-        lda TmBits1,x
-        sta tA5
-        lda TmBits1+1,x
-        sta tB5
-        jsr ActShape
-        sta shA
-        sty actA
+BdTwo   stx teamA
+        jsr Barrel
         inx
-        jsr ActShape
-        sta shB
-        sty actB
+        jsr Barrel
 
-        ldx #18
-BdL     lda slotz,x
-        bpl BdN
-        and #$E0
-        cmp tA5
-        bne BdB
-        lda slotz,x
-        and #$1E
-        ora #1
-        tay
-        lda plist,y
-        beq BdA1
-        asl conf                        ; two guns in one band: take turns
-        bcc BdN
-BdA1    stx plist,y
-        lda #S_IDLE
-        cpx actA
-        bne BdPut
-        lda shA
-        jmp BdPut
-BdB     cmp tB5
-        bne BdN
-        lda slotz,x
-        and #$1E
-        tay
-        lda plist,y
-        beq BdB1
-        asl conf
-        bcc BdN
-BdB1    stx plist,y
-        lda #S_IDLE
-        cpx actB
-        bne BdPut
-        lda shB
-BdPut   sta mp0                         ; pointer = shape - 4*row
-        lda slotz,x
-        and #$1F
-        asl
-        asl
-        eor #$FF
-        sec
-        adc mp0
-        sta glist,y
-BdN     dex
-        bne BdL
-
-; shells, explosions and aiming dots use the missiles
-        ldx tm
+        ldx teamA                       ; shells and dots
         jsr Missile                     ; -> A = x, y = table offset, t0 = size
+        sta objx+2
         sty mp0
         ldy t0
         sty NUSIZ0
-        ldx #2
-        jsr PosObj
-        ldx tm
+        ldx teamA
         inx
         jsr Missile
+        sta objx+3
         sty mp1
         ldy t0
         sty NUSIZ1
-        ldx #3
-        jsr PosObj
-        lda #16                         ; indicator digits
-        ldx #0
-        jsr PosObj
-        lda #24
+
+; One band per vertical blank: crowded ones first, so that their guns alternate
+; quickly, but every fourth frame and whenever there are none the next in turn.
+        lda frame
+        and #3
+        beq BdTurn
+        lsr
+        lda crA
+        ldy crB
+        bcc BdCr1
+        tya
+        ldy crA
+BdCr1   tax
+        bpl BdCr2
+        tya
+        bmi BdTurn
+BdCr2   jsr Refresh
+        jmp BdDone
+BdTurn  jsr NextRR
+BdDone
+
+; A missile shares its sprite's colour. Swap the two if that suits the guns in
+; those bands better, and colour sprites that show no gun there.
+        ldx teamA
+        lda mp0
+        ldy #1
+        jsr Match
+        bcc BdSwap
         inx
+        lda mp1
+        ldy #0
+        jsr Match
+        bcs BdKeep
+BdSwap  lda mp0
+        ldy mp1
+        sty mp0
+        sta mp1
+        lda objx+2
+        ldy objx+3
+        sty objx+2
+        sta objx+3
+        ldx teamA
+        lda st,x                        ; explosion width goes along
+        jsr Width4
+        sta NUSIZ1
+        lda st+1,x
+        jsr Width4
+        sta NUSIZ0
+        inx
+        lda mp0
+        ldy #1
+        jsr Match
+        dex
+        lda mp1
+        ldy #0
+        jsr Match
+BdKeep
+        lda #16                         ; indicator digits
+        sta objx
+        lda #24
+        sta objx+1
+
+; Position the objects, and release the paddle capacitors at one of four phases
+; two lines apart: the kernel polls each paddle every 8 lines, and summing four
+; staggered frames gives 2-line resolution.
+BdWait  lda INTIM
+        cmp #TIMP
+        bcs BdWait
+        lda frame
+        and #3
+        sta t0
+        ldx #3
+        sta WSYNC
+BdPos   cpx t0
+        bne BdP1
+        lda #2
+        sta VBLANK
+BdP1    lda objx,x
         jsr PosObj
+        lda objx,x                      ; always two lines per object: from 120 on
+        cmp #120                        ; PosObj itself runs into the second one
+        bcs BdP2
+        sta WSYNC
+BdP2    dex
+        bpl BdPos
         sta WSYNC
         sta HMOVE
         lda #0
         sta CTRLPF
-        jmp ToWait1
+        jmp ToWait
 
-; player X -> A = shape, Y = active gun (0 when not aiming)
-ActShape
+Width4  cmp #BOOM
+        beq Wi8
+        lda #$10
+        rts
+Wi8     lda #$30
+        rts
+
+; missile with table offset A for team X on sprite 0 (y=1) or 1 (y=0): C set if
+; the colour fits. Takes over the colour of a sprite without a gun in that band.
+Match   sty t0
+        eor #$FF                        ; 80 - offset = y position
+        sec
+        adc #80
+        bmi MaYes                       ; off screen
+        lsr
+        lsr
+        and #$FE
+        ora t0
+        tay
+        lda glist,y
+        bne MaGun
+        lda TmCol1,x
+        sta clistW,y
+MaYes   sec
+        rts
+MaGun   lda clist,y
+        cmp TmCol1,x
+        beq MaYes
+        clc
+        rts
+
+; player X's barrel: note active gun and shape, and show it right away
+Barrel  lda #0
+        sta apos,x
         ldy st,x
         dey
         cpy #2                          ; AIM or CHARGE
-        bcs AsNone
+        bcs PaX
         lda angleR,x
-        adc #3
+        adc #3                          ; C clear
         lsr
         lsr
         lsr
         lsr
         tay
         lda BarrelS,y
+        sta bshpW,x
         ldy cur,x
-        rts
-AsNone  ldy #0
+        sty apos,x
+        lda slotz,y
+        bpl PaX
+        tay
+        clc
+        lda GunG-128,y
+        adc bshp,x
+        sta t0
+        tya
+        and #$1E
+        tay
+        lda apos,x
+        cmp epos,y
+        beq PaPut
+        iny
+        cmp epos,y
+        bne PaX
+PaPut   lda t0
+        sta glist,y
+PaX     rts
+
+; overscan had time left: refresh one more band
+MoreRR  jsr NextRR
+        jmp ToOS
+
+NextRR  ldx rr
+        dex
+        bpl Nr1
+        ldx #9
+Nr1     stx rr
+        txa
+
+; find the guns standing in band A and give the two sprites to two of them
+Refresh sta rb
+        asl
+        ora #$80
+        sta key
+        ldx #0
+.n      SET 1
+        REPEAT 18
+        lda slotz+.n
+        eor key
+        and #$9E
+        bne *+8
+        lda #.n
+        sta foundW,x
+        inx
+.n      SET .n+1
+        REPEND
+        ldy #0
+        sty g2
+        cpx #3
+        bcs RfCrowd
+        lda rb                          ; not crowded (any more)
+        cmp crA
+        bne Rf1
+        lda #$FF
+        sta crA
+Rf1     lda rb
+        cmp crB
+        bne Rf2
+        lda #$FF
+        sta crB
+Rf2     txa
+        beq RfNone
+        lda found
+        sta g1
+        dex
+        beq RfPut
+        lda found+1
+        sta g2
+        bne RfPut
+RfNone  sta g1
+        beq RfPut
+
+RfCrowd stx cnt                         ; take turns, two at a time
+        ldy rb
+        cpy crA
+        beq RfC2
+        cpy crB
+        beq RfC2
+        lda crA
+        bpl RfC1
+        sty crA
+        bmi RfC2
+RfC1    lda crB
+        bpl RfC2
+        sty crB
+RfC2    lda rot,y
+        clc
+        adc #2
+RfC3    cmp cnt
+        bcc RfC4
+        sbc cnt
+        bcs RfC3
+RfC4    sta rotW,y
+        tax
+        lda found,x
+        sta g1
+        inx
+        cpx cnt
+        bcc RfC5
+        ldx #0
+RfC5    lda found,x
+        sta g2
+
+; teams 0 and 2 prefer sprite 0, teams 1 and 3 sprite 1
+RfPut   ldx g1
+        lda slotz,x
+        and #$20
+        beq RfEven
+        ldy g2
+        sty g1
+        stx g2
+RfEven  ldx g1                          ; sprite 0
+        jsr GunLook
+        lda key
+        and #$1E
+        tay
+        iny
+        lda t0
+        sta glist,y
+        txa
+        sta eposW,y
+        beq RfP1
+        lda t1
+        sta clistW,y
+        lda V0Lo,x
+        sta ploW,y
+        lda V0Hi,x
+        sta phiW,y
+RfP1    ldx g2                          ; sprite 1
+        jsr GunLook
+        lda key
+        and #$1E
+        tay
+        lda t0
+        sta glist,y
+        txa
+        sta eposW,y
+        beq RfX
+        lda t1
+        sta clistW,y
+        lda V1Lo,x
+        sta ploW,y
+        lda V1Hi,x
+        sta phiW,y
+RfX     rts
+
+; gun at position X (0 = none) -> t0 = shape pointer, t1 = colour
+GunLook lda #0
+        sta t0
+        txa
+        beq RfX
+        lda slotz,x
+        tay
+        lda GunC-128,y
+        sta t1
+        lda GunG-128,y
+        sta t0
+        lda GunT-128,y
+        tay
+        txa
+        cmp apos,y
+        bne RfX
+        lda bshp,y
+        clc
+        adc t0
+        sta t0
         rts
 
 Missile lda #$10                        ; 2 clocks wide
@@ -1662,12 +1860,122 @@ PoL     sbc #15
         sta RESP0,x
         rts
 
+; ============================================================ CPU gunner
+; Random enemy gun, one of two steep trajectories, small random force error.
+AiPick  jsr Random2
+        and #15
+        tay
+        lda TmBits2,x
+        sta t0
+        lda #18
+        sta t1
+AiL     iny
+        cpy #19
+        bcc Ai1
+        ldy #1
+Ai1     lda slotz,y
+        bpl Ai2
+        and #$E0
+        cmp t0
+        bne AiF
+Ai2     dec t1
+        bne AiL
+        jmp ToAiX
+AiF     lda slotz,y                     ; row difference -> table line
+        and #$1F
+        sta t2
+        sty t3
+        ldy cur,x
+        lda slotz,y
+        and #$1F
+        eor #$FF
+        sec
+        adc t2
+        clc
+        adc #14
+        bpl AiR1                        ; limit to the table's +-14 rows
+        lda #0
+AiR1    cmp #29
+        bcc AiR2
+        lda #28
+AiR2    lsr
+        sta t2
+        asl
+        asl
+        asl
+        asl
+        adc t2                          ; x17
+        sta t2
+        lda t3                          ; distance in gun positions
+        sec
+        sbc cur,x
+        sta t3                          ; sign = direction
+        bcs Ai3
+        eor #$FF
+        adc #1
+Ai3     clc
+        adc t2
+        tay
+        dey
+        jsr Random2
+        sta t4
+        bmi AiB
+        lda AiForce0,y
+        sta t5
+        lda #AI_A0
+        bne AiC
+AiB     lda AiForce1,y
+        sta t5
+        lda #AI_A1
+AiC     bit t3
+        bpl AiD
+        sta t6                          ; shoot left: 180 degrees - angle
+        lda #90
+        sec
+        sbc t6
+AiD     sta xl,x
+        lda t4
+        bit SWCHB                       ; left difficulty: A = sharp, B = sloppy
+        bvs AiSharp
+        and #15
+        clc
+        adc t5
+        sec
+        sbc #7                          ; error -7..+8
+        bcs AiClip
+        lda #0
+        beq AiClip
+AiSharp and #3
+        clc
+        adc t5
+        sec
+        sbc #1                          ; error -1..+2
+AiClip
+        cmp #63
+        bcc AiE
+        lda #62
+AiE     sta xh,x
+        lda #AIM
+        sta st,x
+        jmp ToAiX
+
+Random2 lda rng
+        asl
+        bcc Rn21
+        eor #$1D
+Rn21    sta rng
+        eor frame
+        rts
+
+
 Teams1  .byte 2,3,4,2,3,3
-TmBits1 .byte $80,$A0,$C0,$E0
-        .byte 0
-ConfT   .byte $00,$AA,$55,$FF
-BarrelS .byte S_R1,S_R2,S_R3,S_L3,S_L2,S_L1
-        ALIGN_FIT 80
-        INCLUDE "gen_sky.inc"
-        ECHO "Bank 1 free:", [$FFD0-.]d
-        STUBS $2000,ToField1,FieldStart,ToOver1,$FFFF,Reset1,$FFFF,ToBuild1,BuildDL,ToWait1,$FFFF
+TmBits2 .byte $80,$A0,$C0,$E0
+TmCol1  .byte $1C,$46,$AC,$0E
+BarrelS .byte S_R1-S_IDLE,S_R2-S_IDLE,S_R3-S_IDLE,S_L3-S_IDLE,S_L2-S_IDLE,S_L1-S_IDLE
+        INCLUDE "gen_vtab.inc"
+        INCLUDE "gen_dotx.inc"
+        INCLUDE "gen_doty.inc"
+        INCLUDE "gen_guntab.inc"
+        INCLUDE "gen_ai.inc"
+        ECHO "Bank 2 free:", [$FFBE-.]d
+        STUBS $3000

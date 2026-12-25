@@ -28,7 +28,11 @@ together the game is a draw.
 
 ## Hardware notes
 
-- 8K F8 cartridge with Superchip RAM (F8SC). The extra 128 bytes hold the 40x20 terrain bitmap.
-- With 3-4 players the two sprites alternate between teams, so guns flicker at 30 Hz.
+- 12K "CBS RAM Plus" cartridge (FA) with 256 bytes of RAM, half of it for the 40x20 terrain bitmap.
+- The two sprites are repositioned and recoloured in each of ten bands, so all 16 guns show in
+  every frame. Guns only take turns while three or more stand in the same band. With 3-4
+  players the shells and aiming dots still alternate between teams (30 Hz).
+- Never use an indexed access whose base is just below the cartridge RAM's read port ($F100):
+  the 6502's dummy read would hit the write port and corrupt RAM. `make test` checks for this.
 - `src/ballistic.asm` is the game. `tools/gen.py` generates the trig/AI tables and the
   cycle-exact scanlines that reposition sprites between playfield writes.

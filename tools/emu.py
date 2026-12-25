@@ -18,9 +18,9 @@ class Emu:
         if not os.path.exists(so) or os.path.getmtime(so) < os.path.getmtime(src):
             subprocess.check_call(['cc', '-O2', '-arch', 'x86_64', '-arch', 'arm64', '-w', '-shared', '-fPIC', '-o', so, src])
         s.l = ctypes.CDLL(so)
-        d = open(rom or os.path.join(ROOT, 'build', 'ballistic.bin'), 'rb').read(); assert len(d) == 8192
-        (ctypes.c_ubyte*8192).in_dll(s.l, 'rom')[:] = d
-        s.ram = (ctypes.c_ubyte*128).in_dll(s.l, 'ram'); s.sc = (ctypes.c_ubyte*128).in_dll(s.l, 'sc')
+        d = open(rom or os.path.join(ROOT, 'build', 'ballistic.bin'), 'rb').read(); assert len(d) == 12288
+        (ctypes.c_ubyte*12288).in_dll(s.l, 'rom')[:] = d
+        s.ram = (ctypes.c_ubyte*128).in_dll(s.l, 'ram'); s.sc = (ctypes.c_ubyte*256).in_dll(s.l, 'sc')
         s.fb = (ctypes.c_ubyte*(160*320)).in_dll(s.l, 'fb'); s.pad = (ctypes.c_int*4).in_dll(s.l, 'paddle')
         s.slack = (ctypes.c_int*256).in_dll(s.l, 'slack')
         s.sym = {}
@@ -28,7 +28,8 @@ class Emu:
             m = re.match(r'(\S+)\s+([0-9a-f]{4})\b', ln)
             if m: s.sym[m.group(1)] = int(m.group(2), 16)
         s.i('line2_pc').value = s.sym['Line2'] + 2
-        s.i('late_n').value = 0
+        s.i('late_n').value = 0; s.i('wp_n').value = 0
+        s.i('watch_pc').value = s.sym['BdWait']; s.i('watch_min').value = 1 << 20
         for n in ('swcha', 'swchb'): ctypes.c_ubyte.in_dll(s.l, n).value = 255
         s.lines = []; s.l.reset()
     def i(s, n): return ctypes.c_int.in_dll(s.l, n)
