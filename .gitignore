@@ -1,0 +1,10 @@
+# Build output, except the ROM so people can play without compiling
+/build/*
+!/build/ballistic.bin
+
+# Python
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
