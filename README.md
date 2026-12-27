@@ -6,9 +6,15 @@ A classic artillery game for the Atari 2600 supporting up to 4 players.
 
 ## Build Instructions
 
+The binary is checked in in the repository as `build/ballistic.bin`. You can use it with an emulator, or load it in a cartridge like the UnoCart+ or the Harmony Encore and play it in a real console.
+
+To build the binary yourself
+
+```
     make        # build build/ballistic.bin  (needs dasm and python3)
     make run    # open it in Stella
     make test   # play scripted and random games in a headless emulator
+```
 
 ## Playing
 
